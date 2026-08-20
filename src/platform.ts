@@ -71,6 +71,13 @@ export class DaikinCloudPlatform implements DynamicPlatformPlugin {
 
         this.controller = new DaikinCloudController(daikinCloudControllerConfig);
 
+        // An EventEmitter throws when it emits 'error' with no listener attached, and the client
+        // emits it when the OIDC tokenset cannot be read from or written to disk. Attach this here
+        // rather than in didFinishLaunching so there is no window where such an error is fatal.
+        this.controller.on('error', (error) => {
+            this.log.error(`[API Syncing] DaikinCloudController error: ${error instanceof Error ? error.message : String(error)}`);
+        });
+
         this.api.on('didFinishLaunching', async () => {
             this.controller.on('authorization_request', (url) => {
                 this.log.warn(`
