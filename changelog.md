@@ -5,6 +5,13 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/)
 and this project adheres to [Semantic Versioning](http://semver.org/).
 
 
+## [Unreleased]
+
+### Fixed
+
+- Device discovery is retried with an exponential backoff (30s, 1m, 2m, 4m, 8m, then the poll interval) instead of giving up after a single failure. A transient network failure at startup, for example when Homebridge starts before DNS is ready after a reboot, no longer leaves the plugin idle until it is restarted by hand
+- An account that returns no devices is now reported instead of failing silently
+
 ## [2.9.0] - 2025-01-30
 
 ### Added

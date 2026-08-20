@@ -16,10 +16,16 @@ import {DaikinCloudRepo} from './repository/daikinCloudRepo';
 
 const ONE_SECOND = 1000;
 const ONE_MINUTE = ONE_SECOND * 60;
+const DISCOVERY_RETRY_BASE_DELAY = ONE_SECOND * 30;
 
 export type DaikinCloudAccessoryContext = {
     device: DaikinCloudDevice;
 };
+
+type DiscoveryOutcome =
+    | { kind: 'success'; devices: DaikinCloudDevice[] }
+    | { kind: 'retryable'; retryAfterMs?: number }
+    | { kind: 'fatal' };
 
 export class DaikinCloudPlatform implements DynamicPlatformPlugin {
     public readonly Service: typeof Service;
@@ -33,6 +39,10 @@ export class DaikinCloudPlatform implements DynamicPlatformPlugin {
     public readonly updateIntervalDelay = ONE_MINUTE * 15;
     public updateInterval: NodeJS.Timeout | undefined;
     public forceUpdateTimeout: NodeJS.Timeout | undefined;
+    public discoveryRetryTimeout: NodeJS.Timeout | undefined;
+
+    private discoveryRetryCount = 0;
+    private devicesInitialised = false;
 
     constructor(
         public readonly log: Logger,
@@ -88,12 +98,7 @@ export class DaikinCloudPlatform implements DynamicPlatformPlugin {
             });
 
             const onInvalidGrantError = () => this.onInvalidGrantError(daikinCloudControllerConfig);
-            const devices: DaikinCloudDevice[] = await this.discoverDevices(this.controller, onInvalidGrantError);
-
-            if (devices.length > 0) {
-                await this.createDevices(devices);
-                this.startUpdateDevicesInterval();
-            }
+            await this.startPlatform(onInvalidGrantError);
 
             this.log.info('--------------- End Daikin info for debugging reasons --------------------');
         });
@@ -104,20 +109,88 @@ export class DaikinCloudPlatform implements DynamicPlatformPlugin {
         this.accessories.push(accessory);
     }
 
-    private async discoverDevices(controller: DaikinCloudController, onInvalidGrantError: () => void): Promise<DaikinCloudDevice[]> {
+    private async startPlatform(onInvalidGrantError: () => void): Promise<void> {
+        if (this.devicesInitialised) {
+            return;
+        }
+
+        const outcome = await this.discoverDevices(this.controller, onInvalidGrantError);
+
+        if (outcome.kind === 'fatal') {
+            this.log.error('[Platform] Device discovery aborted, re-authorisation is required. Restart Homebridge to start the authorisation flow.');
+            return;
+        }
+
+        if (outcome.kind === 'retryable') {
+            this.scheduleDiscoveryRetry(onInvalidGrantError, outcome.retryAfterMs);
+            return;
+        }
+
+        if (outcome.devices.length === 0) {
+            this.log.warn('[Platform] Daikin Cloud returned 0 devices, nothing to add to HomeKit. Check that your Daikin account has devices linked and restart Homebridge after adding one.');
+            return;
+        }
+
+        this.devicesInitialised = true;
+        clearTimeout(this.discoveryRetryTimeout);
+        this.discoveryRetryTimeout = undefined;
+
+        if (this.discoveryRetryCount > 0) {
+            this.log.info(`[API Syncing] Device discovery succeeded after ${this.discoveryRetryCount + 1} attempts`);
+        }
+
+        await this.createDevices(outcome.devices);
+        this.startUpdateDevicesInterval();
+    }
+
+    private scheduleDiscoveryRetry(onInvalidGrantError: () => void, retryAfterMs?: number) {
+        const backoffDelay = Math.min(DISCOVERY_RETRY_BASE_DELAY * 2 ** this.discoveryRetryCount, this.updateIntervalDelay);
+        const delay = Math.max(backoffDelay, retryAfterMs ? retryAfterMs + ONE_SECOND : 0);
+        this.discoveryRetryCount++;
+
+        this.log.warn(`[API Syncing] Device discovery failed (attempt ${this.discoveryRetryCount}), retrying in ${Math.round(delay / ONE_SECOND)} seconds. HomeKit keeps serving cached values until discovery succeeds.`);
+
+        clearTimeout(this.discoveryRetryTimeout);
+        this.discoveryRetryTimeout = setTimeout(() => {
+            this.startPlatform(onInvalidGrantError);
+        }, delay);
+    }
+
+    private async discoverDevices(controller: DaikinCloudController, onInvalidGrantError: () => void): Promise<DiscoveryOutcome> {
         try {
-            return await controller.getCloudDevices();
+            return {kind: 'success', devices: await controller.getCloudDevices()};
         } catch (error) {
             if (error instanceof Error) {
+                const isInvalidGrantError = error.message.includes('invalid_grant');
                 error.message = `[API Syncing] Failed to get cloud devices from Daikin Cloud: ${error.message}`;
                 this.log.error(error.message);
 
-                if (error.message.includes('invalid_grant')) {
+                if (isInvalidGrantError) {
                     onInvalidGrantError();
+                    return {kind: 'fatal'};
                 }
+
+                return {kind: 'retryable', retryAfterMs: DaikinCloudPlatform.getRetryAfterMs(error)};
             }
-            return [];
+
+            this.log.error(`[API Syncing] Failed to get cloud devices from Daikin Cloud: ${String(error)}`);
+            return {kind: 'retryable'};
         }
+    }
+
+    /**
+     * A RateLimitedError from daikin-controller-cloud carries the number of seconds its client is
+     * blocked for. Read that field structurally rather than with instanceof, so we do not depend on
+     * the error class identity of the dependency.
+     */
+    private static getRetryAfterMs(error: Error): number | undefined {
+        const {retryAfter} = error as Error & { retryAfter?: unknown };
+
+        if (typeof retryAfter === 'number' && Number.isFinite(retryAfter) && retryAfter > 0) {
+            return retryAfter * ONE_SECOND;
+        }
+
+        return undefined;
     }
 
     private async createDevices(devices: DaikinCloudDevice[]) {
@@ -196,6 +269,7 @@ export class DaikinCloudPlatform implements DynamicPlatformPlugin {
     }
 
     private startUpdateDevicesInterval() {
+        clearInterval(this.updateInterval);
         this.log.debug(`[API Syncing] (Re)starting update devices interval every ${this.updateIntervalDelay / ONE_MINUTE} minutes`);
         this.updateInterval = setInterval(async () => {
             await this.updateDevices();
