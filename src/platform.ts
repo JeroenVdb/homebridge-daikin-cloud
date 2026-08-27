@@ -26,6 +26,14 @@ const ONE_SECOND = 1000;
 const ONE_MINUTE = ONE_SECOND * 60;
 const DISCOVERY_RETRY_BASE_DELAY = ONE_SECOND * 30;
 
+/**
+ * How many times to ask again for a complete response before accepting an incomplete one. The
+ * mark a discovery response is judged against always comes from the accessory cache, so it can be
+ * stale: a device that genuinely lost a management point would otherwise never start. Three
+ * attempts is about eight minutes and three extra calls against a daily budget of two hundred.
+ */
+const INCOMPLETE_DISCOVERY_ATTEMPTS_BEFORE_ACCEPTING = 3;
+
 export type DaikinCloudAccessoryContext = {
     device: DaikinCloudDevice;
     /**
@@ -58,6 +66,7 @@ export class DaikinCloudPlatform implements DynamicPlatformPlugin {
     private readonly shortfallSignatures = new Map<string, string>();
 
     private discoveryRetryCount = 0;
+    private incompleteDiscoveryAttempts = 0;
     private devicesInitialised = false;
 
     constructor(
@@ -122,6 +131,7 @@ export class DaikinCloudPlatform implements DynamicPlatformPlugin {
 
     public configureAccessory(accessory: PlatformAccessory<DaikinCloudAccessoryContext>) {
         this.log.info('[Platform] Loading accessory from cache:', accessory.displayName);
+        this.log.debug(`[Platform] ${accessory.displayName} was last seen reporting ${Object.keys(accessory.context.knownManagementPoints ?? {}).join(', ') || 'nothing'}`);
         this.accessories.push(accessory);
     }
 
@@ -174,7 +184,7 @@ export class DaikinCloudPlatform implements DynamicPlatformPlugin {
 
     private async discoverDevices(controller: DaikinCloudController, onInvalidGrantError: () => void): Promise<DiscoveryOutcome> {
         try {
-            return {kind: 'success', devices: await controller.getCloudDevices()};
+            return this.assessDiscoveredDevices(await controller.getCloudDevices());
         } catch (error) {
             if (error instanceof Error) {
                 const isInvalidGrantError = error.message.includes('invalid_grant');
@@ -192,6 +202,74 @@ export class DaikinCloudPlatform implements DynamicPlatformPlugin {
             this.log.error(`[API Syncing] Failed to get cloud devices from Daikin Cloud: ${String(error)}`);
             return {kind: 'retryable'};
         }
+    }
+
+    private cachedAccessoryFor(device: DaikinCloudDevice): PlatformAccessory<DaikinCloudAccessoryContext> | undefined {
+        const uuid = this.api.hap.uuid.generate(device.getId());
+        return this.accessories.find(accessory => accessory.UUID === uuid);
+    }
+
+    /**
+     * Services are built from the discovery response and only from it, so an incomplete one at
+     * startup leaves HomeKit without whatever was missing until a later sync restores it. Ask
+     * again first, using the retry that is already there for a failed discovery.
+     *
+     * The mark here always comes from the accessory cache, since nothing in this run has had a
+     * chance to learn one yet, and a cached mark can be out of date: a device really can lose a
+     * management point. So this gives up after a few attempts and accepts what it is given, rather
+     * than refusing to start.
+     */
+    private assessDiscoveredDevices(devices: DaikinCloudDevice[]): DiscoveryOutcome {
+        const incomplete = devices.filter(device => {
+            const accessory = this.cachedAccessoryFor(device);
+            const mark = accessory?.context.knownManagementPoints;
+
+            if (!mark) {
+                return false;
+            }
+
+            const verdict = assessCompleteness(device.desc, mark);
+
+            if (verdict.kind === 'offline') {
+                // Nothing to wait for. Build what there is so HomeKit shows the device at all.
+                this.log.warn(`[Platform] ${accessory.displayName} reports that it is not connected to the Daikin Cloud`);
+                return false;
+            }
+
+            if (verdict.kind === 'ok') {
+                return false;
+            }
+
+            this.log.warn(`[Platform] ${accessory.displayName} returned an incomplete response at startup (${describeShortfall(verdict)})`);
+            return true;
+        });
+
+        if (incomplete.length === 0) {
+            this.incompleteDiscoveryAttempts = 0;
+            return {kind: 'success', devices};
+        }
+
+        this.incompleteDiscoveryAttempts++;
+
+        if (this.incompleteDiscoveryAttempts < INCOMPLETE_DISCOVERY_ATTEMPTS_BEFORE_ACCEPTING) {
+            return {kind: 'retryable'};
+        }
+
+        this.log.warn(`[Platform] Still an incomplete response after ${this.incompleteDiscoveryAttempts} attempts, taking it as the shape the device now has. Anything missing will be added back if it reports it again.`);
+
+        // Forget what these devices used to report. Keeping a mark the device no longer meets
+        // would make every later sync look incomplete and be rejected forever. If this was the
+        // API being unreliable rather than the device changing, the next complete sync raises the
+        // mark again and rebuilds whatever was missing.
+        for (const device of incomplete) {
+            const accessory = this.cachedAccessoryFor(device);
+
+            if (accessory) {
+                accessory.context.knownManagementPoints = {};
+            }
+        }
+
+        return {kind: 'success', devices};
     }
 
     /**
