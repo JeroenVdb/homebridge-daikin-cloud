@@ -1,0 +1,158 @@
+import {DaikinCloudPlatform} from '../src/platform';
+import {MockPlatformConfig} from './mocks';
+import {DaikinCloudController} from 'daikin-controller-cloud';
+import {DaikinCloudDevice} from 'daikin-controller-cloud/dist/device';
+import {OnectaClient} from 'daikin-controller-cloud/dist/onecta/oidc-client';
+import {HomebridgeAPI} from 'homebridge/lib/api.js';
+import {Logger} from 'homebridge/lib/logger.js';
+import {
+    althermaHollowTank,
+    althermaOffline,
+    althermaShortN3,
+    althermaWithoutHolidayMode,
+    althermaWithoutTank,
+    healthyAltherma,
+} from './fixtures/altherma-partial';
+
+const TANK = 'domesticHotWaterTank';
+
+type Harness = {
+    platform: DaikinCloudPlatform;
+    device: DaikinCloudDevice;
+    log: Logger;
+    warnings: () => string[];
+    poll: (detail: unknown) => Promise<void>;
+};
+
+const bootPlatform = async (discoveryResponse: unknown = healthyAltherma()): Promise<Harness> => {
+    const device = new DaikinCloudDevice(discoveryResponse, undefined as unknown as OnectaClient);
+
+    jest.spyOn(DaikinCloudController.prototype, 'getCloudDevices').mockResolvedValue([device]);
+
+    const api = new HomebridgeAPI();
+    const log = new Logger();
+    const warnSpy = jest.spyOn(log, 'warn').mockImplementation();
+    jest.spyOn(log, 'error').mockImplementation();
+    jest.spyOn(log, 'info').mockImplementation();
+
+    const platform = new DaikinCloudPlatform(log, new MockPlatformConfig(true), api);
+    api.signalFinished();
+    await jest.advanceTimersByTimeAsync(1);
+
+    return {
+        platform,
+        device,
+        log,
+        warnings: () => warnSpy.mock.calls.map(call => String(call[0])),
+        poll: async (detail: unknown) => {
+            jest.spyOn(DaikinCloudController.prototype, 'getCloudDeviceDetails').mockResolvedValue(detail as never);
+            platform.forceUpdateDevices(0);
+            await jest.advanceTimersByTimeAsync(1);
+        },
+    };
+};
+
+const stopTimers = (platform: DaikinCloudPlatform) => {
+    clearInterval(platform.updateInterval);
+    clearTimeout(platform.forceUpdateTimeout);
+    clearTimeout(platform.discoveryRetryTimeout);
+};
+
+beforeEach(() => {
+    jest.useFakeTimers();
+});
+
+afterEach(() => {
+    jest.restoreAllMocks();
+    jest.useRealTimers();
+});
+
+describe('Syncing an incomplete response', () => {
+    it.each([
+        ['the tank is gone', althermaWithoutTank],
+        ['three management points are gone', althermaShortN3],
+        ['the tank is present but hollow', althermaHollowTank],
+    ])('keeps the previous description when %s', async (_label, fixture) => {
+        const harness = await bootPlatform();
+        const setDescription = jest.spyOn(DaikinCloudDevice.prototype, 'setDescription');
+
+        await harness.poll([fixture()]);
+
+        expect(setDescription).not.toHaveBeenCalled();
+
+        // The point of the guard: every read a HomeKit handler makes still answers, with the
+        // previous value, instead of dereferencing null.
+        expect(harness.device.getData(TANK, 'onOffMode', undefined).value).toBe('on');
+        expect(harness.device.getData(TANK, 'operationMode', undefined)).not.toBeNull();
+        expect(harness.device.getData(TANK, 'sensoryData', '/tankTemperature').value).toBe(48);
+        expect(harness.device.getData('outdoorUnit', 'softwareVersion', undefined).value).toBe('FFFF');
+
+        stopTimers(harness.platform);
+    });
+
+    it('applies a response that only dropped a datapoint nobody reads', async () => {
+        const harness = await bootPlatform();
+        const changed = althermaWithoutHolidayMode();
+        const tank = changed.managementPoints.find(mp => mp.embeddedId === TANK) as Record<string, unknown>;
+        tank.sensoryData = {value: {tankTemperature: {value: 51}}};
+
+        await harness.poll([changed]);
+
+        expect(harness.device.getData(TANK, 'sensoryData', '/tankTemperature').value).toBe(51);
+        expect(harness.warnings().filter(warning => warning.includes('incomplete'))).toHaveLength(0);
+
+        stopTimers(harness.platform);
+    });
+
+    it('warns once while the same shortfall persists, and says so when it clears', async () => {
+        const harness = await bootPlatform();
+
+        for (let sync = 0; sync < 4; sync++) {
+            await harness.poll([althermaWithoutTank()]);
+        }
+
+        expect(harness.warnings().filter(warning => warning.includes('incomplete'))).toHaveLength(1);
+
+        const info = jest.spyOn(harness.log, 'info');
+        await harness.poll([healthyAltherma()]);
+
+        expect(info.mock.calls.map(call => String(call[0]))).toContainEqual(expect.stringContaining('reporting completely again'));
+
+        stopTimers(harness.platform);
+    });
+
+    it('reports an offline device as offline rather than incomplete', async () => {
+        const harness = await bootPlatform();
+        const setDescription = jest.spyOn(DaikinCloudDevice.prototype, 'setDescription');
+
+        await harness.poll([althermaOffline()]);
+
+        expect(setDescription).not.toHaveBeenCalled();
+        expect(harness.warnings().filter(warning => warning.includes('offline'))).toHaveLength(1);
+
+        stopTimers(harness.platform);
+    });
+
+    it('survives a response that is not a list of devices', async () => {
+        const harness = await bootPlatform();
+        const error = jest.spyOn(harness.log, 'error');
+
+        await harness.poll({message: 'nope'});
+
+        expect(error.mock.calls.map(call => String(call[0]))).toContainEqual(expect.stringContaining('not a list of devices'));
+        expect(harness.platform.updateInterval).toBeDefined();
+
+        stopTimers(harness.platform);
+    });
+
+    it('ignores a device it has no accessory for', async () => {
+        const harness = await bootPlatform();
+        const setDescription = jest.spyOn(DaikinCloudDevice.prototype, 'setDescription');
+
+        await harness.poll([{...healthyAltherma(), id: 'SOME_OTHER_DEVICE'}]);
+
+        expect(setDescription).not.toHaveBeenCalled();
+
+        stopTimers(harness.platform);
+    });
+});

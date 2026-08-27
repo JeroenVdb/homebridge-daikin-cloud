@@ -13,6 +13,14 @@ import {OnectaClientConfig} from 'daikin-controller-cloud/dist/onecta/oidc-utils
 
 import fs from 'node:fs';
 import {DaikinCloudRepo} from './repository/daikinCloudRepo';
+import {
+    assessCompleteness,
+    CompletenessMark,
+    describeShortfall,
+    markHasGrown,
+    raiseMark,
+    shortfallSignature,
+} from './deviceCompleteness';
 
 const ONE_SECOND = 1000;
 const ONE_MINUTE = ONE_SECOND * 60;
@@ -20,6 +28,11 @@ const DISCOVERY_RETRY_BASE_DELAY = ONE_SECOND * 30;
 
 export type DaikinCloudAccessoryContext = {
     device: DaikinCloudDevice;
+    /**
+     * The high water mark of what this device has been seen to report. Persisted with the
+     * accessory by Homebridge, and written only here, never by a sync.
+     */
+    knownManagementPoints?: CompletenessMark;
 };
 
 type DiscoveryOutcome =
@@ -40,6 +53,9 @@ export class DaikinCloudPlatform implements DynamicPlatformPlugin {
     public updateInterval: NodeJS.Timeout | undefined;
     public forceUpdateTimeout: NodeJS.Timeout | undefined;
     public discoveryRetryTimeout: NodeJS.Timeout | undefined;
+
+    private readonly managedAccessories = new Map<string, PlatformAccessory<DaikinCloudAccessoryContext>>();
+    private readonly shortfallSignatures = new Map<string, string>();
 
     private discoveryRetryCount = 0;
     private devicesInitialised = false;
@@ -214,6 +230,8 @@ export class DaikinCloudPlatform implements DynamicPlatformPlugin {
                 if (existingAccessory) {
                     this.log.info('[Platform] Restoring existing accessory from cache:', existingAccessory.displayName);
                     existingAccessory.context.device = device;
+                    existingAccessory.context.knownManagementPoints = raiseMark(existingAccessory.context.knownManagementPoints ?? {}, device.desc);
+                    this.managedAccessories.set(device.getId(), existingAccessory);
                     this.api.updatePlatformAccessories([existingAccessory]);
 
                     if (deviceModel === 'Altherma') {
@@ -228,6 +246,8 @@ export class DaikinCloudPlatform implements DynamicPlatformPlugin {
                     this.log.info('[Platform] Adding new accessory, deviceModel:', StringUtils.isEmpty(name) ? deviceModel : name);
                     const accessory = new this.api.platformAccessory<DaikinCloudAccessoryContext>(StringUtils.isEmpty(name) ? deviceModel : name, uuid);
                     accessory.context.device = device;
+                    accessory.context.knownManagementPoints = raiseMark({}, device.desc);
+                    this.managedAccessories.set(device.getId(), accessory);
 
                     if (deviceModel === 'Altherma') {
                         new daikinAlthermaAccessory(this, accessory);
@@ -248,11 +268,71 @@ export class DaikinCloudPlatform implements DynamicPlatformPlugin {
         });
     }
 
+    /**
+     * Fetch the raw documents and decide, per device, whether to apply them. This deliberately
+     * does not use the controller's updateAllDeviceData(), which writes every response straight
+     * into the device objects the accessories are reading from. Both make the same single API
+     * call, but going through the raw details means an incomplete response is never applied even
+     * momentarily.
+     */
     private async updateDevices() {
         try {
-            await this.controller.updateAllDeviceData();
+            const details = await this.controller.getCloudDeviceDetails();
+
+            if (!Array.isArray(details)) {
+                throw new Error('the Daikin Cloud returned something that is not a list of devices');
+            }
+
+            details.forEach(detail => this.applyDeviceDetail(detail));
         } catch (error) {
-            this.log.error(`[API Syncing] Failed to update devices data: ${JSON.stringify(error)}`);
+            this.log.error(`[API Syncing] Failed to update devices data: ${error instanceof Error ? error.message : JSON.stringify(error)}`);
+        }
+    }
+
+    private applyDeviceDetail(detail: unknown) {
+        const deviceId = (detail as { id?: unknown } | null)?.id;
+
+        if (typeof deviceId !== 'string') {
+            this.log.warn('[API Syncing] Ignoring a device in the sync response that has no id');
+            return;
+        }
+
+        const accessory = this.managedAccessories.get(deviceId);
+
+        if (!accessory) {
+            // A device added to the account after startup. Accessories are only created during
+            // discovery, so it will appear after the next Homebridge restart.
+            this.log.debug(`[API Syncing] Ignoring ${deviceId}, which has no accessory`);
+            return;
+        }
+
+        const verdict = assessCompleteness(detail, accessory.context.knownManagementPoints ?? {});
+        const signature = shortfallSignature(verdict);
+        const previousSignature = this.shortfallSignatures.get(deviceId);
+
+        if (verdict.kind !== 'ok') {
+            // Log the shortfall when it starts and whenever it changes, not at every sync: a
+            // persistent one would otherwise produce a warning every fifteen minutes.
+            if (signature !== previousSignature) {
+                this.shortfallSignatures.set(deviceId, signature);
+                this.log.warn(`[API Syncing] ${accessory.displayName} returned an incomplete response, keeping the previous one (${describeShortfall(verdict)})`);
+            }
+
+            return;
+        }
+
+        if (previousSignature) {
+            this.shortfallSignatures.delete(deviceId);
+            this.log.info(`[API Syncing] ${accessory.displayName} is reporting completely again`);
+        }
+
+        accessory.context.device.setDescription(detail);
+
+        const raised = raiseMark(accessory.context.knownManagementPoints ?? {}, detail);
+
+        if (markHasGrown(accessory.context.knownManagementPoints ?? {}, raised)) {
+            accessory.context.knownManagementPoints = raised;
+            this.api.updatePlatformAccessories([accessory]);
         }
     }
 
