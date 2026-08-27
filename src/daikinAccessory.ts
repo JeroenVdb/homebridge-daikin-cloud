@@ -20,6 +20,11 @@ export class daikinAccessory {
             .setCharacteristic(this.platform.Characteristic.Model, accessory.context.device.getData(this.gatewayManagementPointId, 'modelInfo', undefined).value)
             .setCharacteristic(this.platform.Characteristic.SerialNumber, accessory.context.device.getData(this.gatewayManagementPointId, 'serialNumber', undefined) ? accessory.context.device.getData(this.gatewayManagementPointId, 'serialNumber', undefined).value : 'NOT_AVAILABLE');
 
+        // The accessory is rebuilt when a sync restores a management point that was missing when
+        // it was first constructed, so this can run more than once against the same device. The
+        // device is a long lived EventEmitter owned by the library, and re-subscribing without
+        // clearing would accumulate listeners until Node warns at eleven.
+        this.accessory.context.device.removeAllListeners('updated');
         this.accessory.context.device.on('updated', () => {
             this.platform.log.debug(`[API Syncing] Updated ${this.accessory.displayName} (${this.accessory.UUID}), LastUpdated: ${this.accessory.context.device.getLastUpdated()}`);
         });

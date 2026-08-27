@@ -286,3 +286,23 @@ test('DaikinCloudAirConditioningAccessory Setters', async () => {
 
 
 });
+
+test('DaikinCloudAlthermaAccessory does not accumulate updated listeners when rebuilt', () => {
+    // The accessory is rebuilt when a sync restores a management point that was missing at
+    // startup. The device outlives the accessory wrapper, so a rebuild must not leave a second
+    // listener behind.
+    const device = new DaikinCloudDevice(althermaHeatPump, undefined as unknown as OnectaClient);
+
+    const config = new MockPlatformConfig(false);
+    const api = new HomebridgeAPI();
+    const platform = new DaikinCloudPlatform(new Logger(), config, api);
+
+    const uuid = api.hap.uuid.generate(device.getId());
+    const accessory = new api.platformAccessory(device.getData('climateControlMainZone', 'name', undefined).value, uuid);
+    accessory.context['device'] = device;
+
+    for (let rebuild = 0; rebuild < 3; rebuild++) {
+        new daikinAlthermaAccessory(platform, accessory as unknown as PlatformAccessory<DaikinCloudAccessoryContext>);
+        expect(device.listenerCount('updated')).toBe(1);
+    }
+});
