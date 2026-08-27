@@ -234,12 +234,7 @@ export class DaikinCloudPlatform implements DynamicPlatformPlugin {
                     this.managedAccessories.set(device.getId(), existingAccessory);
                     this.api.updatePlatformAccessories([existingAccessory]);
 
-                    if (deviceModel === 'Altherma') {
-                        new daikinAlthermaAccessory(this, existingAccessory);
-                    } else {
-                        new daikinAirConditioningAccessory(this, existingAccessory);
-                    }
-
+                    this.buildAccessory(existingAccessory, deviceModel);
                 } else {
                     const climateControlEmbeddedId = device.desc.managementPoints.find(mp => mp.managementPointType === 'climateControl')?.embeddedId;
                     const name: string = device.getData(climateControlEmbeddedId, 'name', undefined).value;
@@ -249,12 +244,7 @@ export class DaikinCloudPlatform implements DynamicPlatformPlugin {
                     accessory.context.knownManagementPoints = raiseMark({}, device.desc);
                     this.managedAccessories.set(device.getId(), accessory);
 
-                    if (deviceModel === 'Altherma') {
-                        new daikinAlthermaAccessory(this, accessory);
-                    } else {
-                        new daikinAirConditioningAccessory(this, accessory);
-                    }
-
+                    this.buildAccessory(accessory, deviceModel);
                     this.api.registerPlatformAccessories(PLUGIN_NAME, PLATFORM_NAME, [accessory]);
                 }
             } catch (error) {
@@ -266,6 +256,19 @@ export class DaikinCloudPlatform implements DynamicPlatformPlugin {
                 }
             }
         });
+    }
+
+    /**
+     * Build the HomeKit services for a device. Safe to call again on an accessory that already has
+     * some of them: every service class asks getService() before addService(), and the base
+     * accessory clears its 'updated' listener before subscribing.
+     */
+    private buildAccessory(accessory: PlatformAccessory<DaikinCloudAccessoryContext>, deviceModel: string) {
+        if (deviceModel === 'Altherma') {
+            new daikinAlthermaAccessory(this, accessory);
+        } else {
+            new daikinAirConditioningAccessory(this, accessory);
+        }
     }
 
     /**
@@ -328,11 +331,37 @@ export class DaikinCloudPlatform implements DynamicPlatformPlugin {
 
         accessory.context.device.setDescription(detail);
 
-        const raised = raiseMark(accessory.context.knownManagementPoints ?? {}, detail);
+        const known = accessory.context.knownManagementPoints ?? {};
+        const raised = raiseMark(known, detail);
 
-        if (markHasGrown(accessory.context.knownManagementPoints ?? {}, raised)) {
-            accessory.context.knownManagementPoints = raised;
-            this.api.updatePlatformAccessories([accessory]);
+        if (!markHasGrown(known, raised)) {
+            return;
+        }
+
+        accessory.context.knownManagementPoints = raised;
+        this.rebuildAccessory(accessory);
+        this.api.updatePlatformAccessories([accessory]);
+    }
+
+    /**
+     * A device is reporting something it was not reporting when its services were built. That is
+     * either recovery from an incomplete response at startup, in which case a service such as the
+     * hot water tank is missing from HomeKit right now, or a device that genuinely gained a
+     * management point. Either way the answer is to build what is missing.
+     *
+     * Services are only ever added here, never removed. Adding is always strictly recovering, so
+     * it can happen on the first sync that shows the point. Removing one would need to be sure the
+     * absence is permanent rather than another incomplete response, and a stale extra tile is a
+     * far smaller problem than a missing one.
+     */
+    private rebuildAccessory(accessory: PlatformAccessory<DaikinCloudAccessoryContext>) {
+        this.log.warn(`[Platform] ${accessory.displayName} is reporting management points that were missing when its services were built, adding what is missing`);
+
+        try {
+            this.buildAccessory(accessory, accessory.context.device.getDescription().deviceModel);
+        } catch (error) {
+            // Never let this take out the sync interval; the next sync will try again.
+            this.log.error(`[Platform] Failed to rebuild ${accessory.displayName}: ${error instanceof Error ? error.message : String(error)}`);
         }
     }
 

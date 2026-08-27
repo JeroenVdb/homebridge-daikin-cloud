@@ -1,4 +1,5 @@
-import {DaikinCloudPlatform} from '../src/platform';
+import {PlatformAccessory} from 'homebridge';
+import {DaikinCloudAccessoryContext, DaikinCloudPlatform} from '../src/platform';
 import {MockPlatformConfig} from './mocks';
 import {DaikinCloudController} from 'daikin-controller-cloud';
 import {DaikinCloudDevice} from 'daikin-controller-cloud/dist/device';
@@ -21,6 +22,7 @@ type Harness = {
     device: DaikinCloudDevice;
     log: Logger;
     warnings: () => string[];
+    accessory: () => PlatformAccessory<DaikinCloudAccessoryContext>;
     poll: (detail: unknown) => Promise<void>;
 };
 
@@ -35,6 +37,12 @@ const bootPlatform = async (discoveryResponse: unknown = healthyAltherma()): Pro
     jest.spyOn(log, 'error').mockImplementation();
     jest.spyOn(log, 'info').mockImplementation();
 
+    const registered: PlatformAccessory<DaikinCloudAccessoryContext>[] = [];
+    jest.spyOn(api, 'registerPlatformAccessories').mockImplementation((_plugin, _platform, accessories) => {
+        registered.push(...accessories as unknown as PlatformAccessory<DaikinCloudAccessoryContext>[]);
+    });
+    jest.spyOn(api, 'updatePlatformAccessories').mockImplementation();
+
     const platform = new DaikinCloudPlatform(log, new MockPlatformConfig(true), api);
     api.signalFinished();
     await jest.advanceTimersByTimeAsync(1);
@@ -44,6 +52,7 @@ const bootPlatform = async (discoveryResponse: unknown = healthyAltherma()): Pro
         device,
         log,
         warnings: () => warnSpy.mock.calls.map(call => String(call[0])),
+        accessory: () => registered[0],
         poll: async (detail: unknown) => {
             jest.spyOn(DaikinCloudController.prototype, 'getCloudDeviceDetails').mockResolvedValue(detail as never);
             platform.forceUpdateDevices(0);
@@ -152,6 +161,47 @@ describe('Syncing an incomplete response', () => {
         await harness.poll([{...healthyAltherma(), id: 'SOME_OTHER_DEVICE'}]);
 
         expect(setDescription).not.toHaveBeenCalled();
+
+        stopTimers(harness.platform);
+    });
+});
+
+describe('Recovering from an incomplete startup', () => {
+    it('rebuilds the hot water tank service when a sync restores the management point', async () => {
+        // The headline bug. If discovery lands on a response with no domesticHotWaterTank, the
+        // service is never built, and before this the accessory was only ever constructed once,
+        // so it stayed missing for the life of the process while HomeKit kept showing the cached
+        // tile serving frozen values.
+        const harness = await bootPlatform(althermaWithoutTank());
+
+        expect(harness.accessory().getService('Hot water tank')).toBeUndefined();
+
+        await harness.poll([healthyAltherma()]);
+
+        expect(harness.accessory().getService('Hot water tank')).toBeDefined();
+
+        stopTimers(harness.platform);
+    });
+
+    it('does not rebuild when nothing was gained', async () => {
+        const harness = await bootPlatform();
+        const updatePlatformAccessories = jest.spyOn(harness.platform.api, 'updatePlatformAccessories');
+
+        await harness.poll([healthyAltherma()]);
+
+        expect(updatePlatformAccessories).not.toHaveBeenCalled();
+
+        stopTimers(harness.platform);
+    });
+
+    it('does not accumulate updated listeners across rebuilds', async () => {
+        const harness = await bootPlatform(althermaWithoutTank());
+
+        for (let recovery = 0; recovery < 3; recovery++) {
+            await harness.poll([althermaWithoutTank()]);
+            await harness.poll([healthyAltherma()]);
+            expect(harness.device.listenerCount('updated')).toBe(1);
+        }
 
         stopTimers(harness.platform);
     });
