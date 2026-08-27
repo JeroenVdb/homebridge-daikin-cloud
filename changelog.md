@@ -5,6 +5,12 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/)
 and this project adheres to [Semantic Versioning](http://semver.org/).
 
 
+## [Unreleased]
+
+### Fixed
+
+- If the plugin cannot read or write its saved login token, it now logs the problem instead of crashing Homebridge
+
 ## [2.9.0] - 2025-01-30
 
 ### Added
