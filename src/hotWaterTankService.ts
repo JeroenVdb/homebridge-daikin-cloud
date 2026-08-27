@@ -45,16 +45,26 @@ export class HotWaterTankService {
 
         const temperatureControl = accessory.context.device.getData(this.managementPointId, 'temperatureControl', '/operationModes/heating/setpoints/domesticHotWaterTemperature');
         const targetTemperature = this.hotWaterTankService.getCharacteristic(this.platform.Characteristic.TargetTemperature);
-        targetTemperature.setProps({
-            minStep: temperatureControl.stepValue,
-            minValue: temperatureControl.minValue,
-            maxValue: temperatureControl.maxValue,
-        })
+
+        // An incomplete API response can leave the management point in place but without its
+        // datapoints. Skip the props rather than dereferencing null and throwing out of the
+        // constructor, which would leave the accessory half configured for the whole process.
+        if (temperatureControl) {
+            targetTemperature.setProps({
+                minStep: temperatureControl.stepValue,
+                minValue: temperatureControl.minValue,
+                maxValue: temperatureControl.maxValue,
+            });
+        } else {
+            this.platform.log.warn(`[${this.name}] No temperatureControl datapoint found, the target temperature range is unknown until the next sync`);
+        }
+
+        targetTemperature
             .onGet(this.handleHotWaterTankHeatingTargetTemperatureGet.bind(this))
             .onSet(this.handleHotWaterTankHeatingTargetTemperatureSet.bind(this));
 
         // remove the set handler if the temperature is not settable
-        if (temperatureControl.settable === false) {
+        if (temperatureControl && temperatureControl.settable === false) {
             targetTemperature.removeOnSet();
         }
 
@@ -208,6 +218,19 @@ export class HotWaterTankService {
         const operationMode = this.accessory.context.device.getData(this.managementPointId, 'operationMode', undefined);
         this.platform.log.debug('OperationMode', JSON.stringify(operationMode, null, 4));
 
+        const fullRange = {
+            minValue: 0,
+            maxValue: 3,
+            minStep: 1,
+        };
+
+        // Same as above: operationMode can be absent from a management point that is otherwise
+        // present, so fall back to the full range instead of throwing.
+        if (!operationMode) {
+            this.platform.log.warn(`[${this.name}] No operationMode datapoint found, allowing the full target state range until the next sync`);
+            return fullRange;
+        }
+
         if (operationMode.settable === false) {
             if (operationMode.value === DaikinOperationModes.HEATING) {
                 return {
@@ -222,19 +245,11 @@ export class HotWaterTankService {
                     validValues: [this.platform.Characteristic.TargetHeatingCoolingState.OFF, this.platform.Characteristic.TargetHeatingCoolingState.AUTO],
                 };
             } else {
-                return {
-                    minValue: 0,
-                    maxValue: 3,
-                    minStep: 1,
-                };
+                return fullRange;
             }
         }
 
-        return {
-            minValue: 0,
-            maxValue: 3,
-            minStep: 1,
-        };
+        return fullRange;
     }
 
     hasPowerfulModeFeature() {
