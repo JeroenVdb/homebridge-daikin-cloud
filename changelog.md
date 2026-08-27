@@ -5,6 +5,18 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/)
 and this project adheres to [Semantic Versioning](http://semver.org/).
 
 
+## [Unreleased]
+
+### Fixed
+
+- Device discovery is retried with an exponential backoff (30s, 1m, 2m, 4m, 8m, then the poll interval) instead of giving up after a single failure. A transient network failure at startup, for example when Homebridge starts before DNS is ready after a reboot, no longer leaves the plugin idle until it is restarted by hand
+- An account that returns no devices is now reported instead of failing silently
+- The Daikin Cloud sometimes answers with HTTP 200 and an incomplete device: management points missing from the response, or a management point present but without its datapoints. There is nothing in the response to say so, and the plugin used to take it at face value. Two things went wrong as a result, and both are fixed:
+  - If it happened during the sync, the incomplete response replaced the good one, and every reading for the missing part failed until the next sync. Incomplete responses are now ignored and the previous one is kept, so a hot water tank keeps reporting its last known temperature rather than going blank
+  - If it happened at startup, services were built without whatever was missing. A hot water tank that was absent from that one response never appeared in HomeKit again, however many complete responses followed, and the tile stayed on screen showing values that never changed. Startup now asks again for a complete response before giving up, and if a later sync reports something that was missing, the services for it are added then
+- A hot water tank whose management point arrives without its datapoints no longer leaves the accessory half set up
+- A device that reports it is not connected to the Daikin Cloud is now said to be offline, rather than being reported as an incomplete response
+
 ## [2.9.0] - 2025-01-30
 
 ### Added
