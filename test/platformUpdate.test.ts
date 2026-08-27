@@ -11,6 +11,7 @@ import {
     althermaOffline,
     althermaShortN3,
     althermaWithoutHolidayMode,
+    althermaWithoutManagementPointsArray,
     althermaWithoutTank,
     healthyAltherma,
 } from './fixtures/altherma-partial';
@@ -116,9 +117,8 @@ describe('Syncing an incomplete response', () => {
     it('warns once while the same shortfall persists, and says so when it clears', async () => {
         const harness = await bootPlatform();
 
-        for (let sync = 0; sync < 4; sync++) {
-            await harness.poll([althermaWithoutTank()]);
-        }
+        await harness.poll([althermaWithoutTank()]);
+        await harness.poll([althermaWithoutTank()]);
 
         expect(harness.warnings().filter(warning => warning.includes('incomplete'))).toHaveLength(1);
 
@@ -137,7 +137,7 @@ describe('Syncing an incomplete response', () => {
         await harness.poll([althermaOffline()]);
 
         expect(setDescription).not.toHaveBeenCalled();
-        expect(harness.warnings().filter(warning => warning.includes('offline'))).toHaveLength(1);
+        expect(harness.warnings().filter(warning => warning.includes('not connected to the Daikin Cloud'))).toHaveLength(1);
 
         stopTimers(harness.platform);
     });
@@ -202,6 +202,73 @@ describe('Recovering from an incomplete startup', () => {
             await harness.poll([healthyAltherma()]);
             expect(harness.device.listenerCount('updated')).toBe(1);
         }
+
+        stopTimers(harness.platform);
+    });
+});
+
+describe('Accepting a device that has genuinely changed', () => {
+    it('takes the smaller shape after the same thing is missing three syncs running', async () => {
+        // The mark must not be able to reject every sync forever. A zone that is removed, or a
+        // unit that is swapped, reports the same thing missing every time, unlike the API fault,
+        // which comes and goes between syncs.
+        const harness = await bootPlatform();
+        const setDescription = jest.spyOn(DaikinCloudDevice.prototype, 'setDescription');
+
+        await harness.poll([althermaWithoutTank()]);
+        await harness.poll([althermaWithoutTank()]);
+        expect(setDescription).not.toHaveBeenCalled();
+
+        await harness.poll([althermaWithoutTank()]);
+        expect(setDescription).toHaveBeenCalled();
+        expect(harness.warnings()).toContainEqual(expect.stringContaining('taking it as the shape the device now has'));
+
+        // And having accepted it, the next identical response is no longer a shortfall at all.
+        setDescription.mockClear();
+        await harness.poll([althermaWithoutTank()]);
+        expect(setDescription).toHaveBeenCalled();
+
+        stopTimers(harness.platform);
+    });
+
+    it('starts counting again when the shortfall changes', async () => {
+        const harness = await bootPlatform();
+        const setDescription = jest.spyOn(DaikinCloudDevice.prototype, 'setDescription');
+
+        await harness.poll([althermaWithoutTank()]);
+        await harness.poll([althermaWithoutTank()]);
+        await harness.poll([althermaShortN3()]);
+
+        // A different set of management points is a different shortfall, so this is the first of
+        // its kind, not the third in a row.
+        expect(setDescription).not.toHaveBeenCalled();
+
+        stopTimers(harness.platform);
+    });
+
+    it('never accepts a response it cannot read', async () => {
+        const harness = await bootPlatform();
+        const setDescription = jest.spyOn(DaikinCloudDevice.prototype, 'setDescription');
+
+        for (let sync = 0; sync < 4; sync++) {
+            await harness.poll([althermaWithoutManagementPointsArray()]);
+        }
+
+        expect(setDescription).not.toHaveBeenCalled();
+        expect(harness.warnings().filter(warning => warning.includes('cannot be read'))).toHaveLength(1);
+
+        stopTimers(harness.platform);
+    });
+
+    it('never accepts a smaller shape from a device that is offline', async () => {
+        const harness = await bootPlatform();
+        const setDescription = jest.spyOn(DaikinCloudDevice.prototype, 'setDescription');
+
+        for (let sync = 0; sync < 4; sync++) {
+            await harness.poll([althermaOffline()]);
+        }
+
+        expect(setDescription).not.toHaveBeenCalled();
 
         stopTimers(harness.platform);
     });

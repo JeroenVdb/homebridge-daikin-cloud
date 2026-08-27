@@ -17,6 +17,7 @@ import {
     assessCompleteness,
     CompletenessMark,
     describeShortfall,
+    markFromDescription,
     markHasGrown,
     raiseMark,
     shortfallSignature,
@@ -33,6 +34,15 @@ const DISCOVERY_RETRY_BASE_DELAY = ONE_SECOND * 30;
  * attempts is about eight minutes and three extra calls against a daily budget of two hundred.
  */
 const INCOMPLETE_DISCOVERY_ATTEMPTS_BEFORE_ACCEPTING = 3;
+
+/**
+ * How many syncs in a row have to report the same thing missing before it is taken as the shape
+ * the device now has rather than another incomplete response. At the default interval that is
+ * forty five minutes. The API fault this guards against comes and goes between syncs and has
+ * never been seen three times in a row; a device that has genuinely lost a management point
+ * reports the same thing missing every time.
+ */
+const INCOMPLETE_SYNCS_BEFORE_ACCEPTING = 3;
 
 export type DaikinCloudAccessoryContext = {
     device: DaikinCloudDevice;
@@ -64,6 +74,7 @@ export class DaikinCloudPlatform implements DynamicPlatformPlugin {
 
     private readonly managedAccessories = new Map<string, PlatformAccessory<DaikinCloudAccessoryContext>>();
     private readonly shortfallSignatures = new Map<string, string>();
+    private readonly shortfallCounts = new Map<string, number>();
 
     private discoveryRetryCount = 0;
     private incompleteDiscoveryAttempts = 0;
@@ -391,23 +402,65 @@ export class DaikinCloudPlatform implements DynamicPlatformPlugin {
         const signature = shortfallSignature(verdict);
         const previousSignature = this.shortfallSignatures.get(deviceId);
 
-        if (verdict.kind !== 'ok') {
-            // Log the shortfall when it starts and whenever it changes, not at every sync: a
-            // persistent one would otherwise produce a warning every fifteen minutes.
+        // Log a shortfall when it starts and whenever it changes, not at every sync: a persistent
+        // one would otherwise produce a warning every fifteen minutes.
+        const reportOnce = (message: string) => {
             if (signature !== previousSignature) {
-                this.shortfallSignatures.set(deviceId, signature);
-                this.log.warn(`[API Syncing] ${accessory.displayName} returned an incomplete response, keeping the previous one (${describeShortfall(verdict)})`);
+                this.log.warn(`[API Syncing] ${accessory.displayName} ${message}`);
             }
+        };
 
+        this.shortfallSignatures.set(deviceId, signature);
+
+        if (verdict.kind === 'malformed') {
+            // Never applied and never accepted: setDescription() would throw on it.
+            reportOnce(`returned a response that cannot be read, keeping the previous one (${describeShortfall(verdict)})`);
+            this.shortfallCounts.delete(deviceId);
             return;
         }
 
-        if (previousSignature) {
-            this.shortfallSignatures.delete(deviceId);
+        if (verdict.kind === 'offline') {
+            // It will report fully again when it reconnects, so this must not count towards
+            // accepting a smaller shape.
+            reportOnce('reports that it is not connected to the Daikin Cloud, keeping the previous response');
+            this.shortfallCounts.delete(deviceId);
+            return;
+        }
+
+        let acceptedAsTheNewShape = false;
+
+        if (verdict.kind === 'degraded') {
+            const repeats = signature === previousSignature ? (this.shortfallCounts.get(deviceId) ?? 0) + 1 : 1;
+            this.shortfallCounts.set(deviceId, repeats);
+            reportOnce(`returned an incomplete response, keeping the previous one (${describeShortfall(verdict)})`);
+
+            if (repeats < INCOMPLETE_SYNCS_BEFORE_ACCEPTING) {
+                return;
+            }
+
+            // The same thing has been missing every time for long enough that the device has
+            // probably changed rather than the API being unreliable. Holding out for a shape it
+            // is never going to send again would mean rejecting every sync from now on.
+            this.log.warn(`[API Syncing] ${accessory.displayName} has reported the same thing missing for ${repeats} syncs, taking it as the shape the device now has (${describeShortfall(verdict)})`);
+            acceptedAsTheNewShape = true;
+        }
+
+        this.shortfallSignatures.delete(deviceId);
+        this.shortfallCounts.delete(deviceId);
+
+        if (previousSignature && !acceptedAsTheNewShape) {
             this.log.info(`[API Syncing] ${accessory.displayName} is reporting completely again`);
         }
 
         accessory.context.device.setDescription(detail);
+
+        if (acceptedAsTheNewShape) {
+            // Relearn from this response rather than raising the old mark, which is the whole
+            // point of accepting it, and skip the rebuild: nothing was gained.
+            accessory.context.knownManagementPoints = markFromDescription(detail);
+            this.api.updatePlatformAccessories([accessory]);
+            return;
+        }
 
         const known = accessory.context.knownManagementPoints ?? {};
         const raised = raiseMark(known, detail);
