@@ -113,6 +113,7 @@ export class HotWaterTankService {
             const temperatureControl = this.accessory.context.device.getData(this.managementPointId, 'temperatureControl', '/operationModes/heating/setpoints/domesticHotWaterTemperature');
             if (temperatureControl.settable === false) {
                 this.platform.log.warn(`[${this.name}] SET HeatingTargetTemperature domesticHotWaterTank is not possible because temperatureControl isn't settable`, temperatureControl);
+                return;
             }
 
             await this.accessory.context.device.setData(this.managementPointId, 'temperatureControl', '/operationModes/heating/setpoints/domesticHotWaterTemperature', temperature);
@@ -152,6 +153,7 @@ export class HotWaterTankService {
             } catch (e) {
                 this.platform.log.error('Failed to set', e, JSON.stringify(DaikinCloudRepo.maskSensitiveCloudDeviceData(this.accessory.context.device.desc), null, 4));
             }
+            this.platform.forceUpdateDevices();
             return;
         }
 
@@ -176,10 +178,9 @@ export class HotWaterTankService {
             const operationMode = this.accessory.context.device.getData(this.managementPointId, 'operationMode', undefined);
             if (operationMode.settable === false) {
                 this.platform.log.warn(`[${this.name}] SET TargetHeatingCoolingState is not possible because operationMode isn't settable`, operationMode);
-                return;
+            } else {
+                await this.accessory.context.device.setData(this.managementPointId, 'operationMode', daikinOperationMode, undefined);
             }
-
-            await this.accessory.context.device.setData(this.managementPointId, 'operationMode', daikinOperationMode, undefined);
         } catch (e) {
             this.platform.log.error('Failed to set', e, JSON.stringify(DaikinCloudRepo.maskSensitiveCloudDeviceData(this.accessory.context.device.desc), null, 4));
         }
