@@ -5,6 +5,13 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/)
 and this project adheres to [Semantic Versioning](http://semver.org/).
 
 
+## [Unreleased]
+
+### Fixed
+
+- Turning the hot water tank on or off now refreshes the device data after the force update delay, like other changes do. Before, HomeKit could show the old state until the next sync, up to 15 minutes later by default
+- Setting the temperature of a hot water tank that does not allow it now stops after the warning, instead of also logging an error
+
 ## [2.9.0] - 2025-01-30
 
 ### Added
