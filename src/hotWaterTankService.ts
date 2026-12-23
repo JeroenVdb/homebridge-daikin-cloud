@@ -1,6 +1,7 @@
 import {CharacteristicProps, CharacteristicValue, PartialAllowingNull, PlatformAccessory, Service} from 'homebridge';
 import {DaikinCloudAccessoryContext, DaikinCloudPlatform} from './platform';
 import {DaikinCloudRepo} from './repository/daikinCloudRepo';
+import {writeDatapoint} from './deviceWrites';
 import {DaikinPowerfulModes} from './climateControlService';
 
 export class HotWaterTankService {
@@ -113,9 +114,10 @@ export class HotWaterTankService {
             const temperatureControl = this.accessory.context.device.getData(this.managementPointId, 'temperatureControl', '/operationModes/heating/setpoints/domesticHotWaterTemperature');
             if (temperatureControl.settable === false) {
                 this.platform.log.warn(`[${this.name}] SET HeatingTargetTemperature domesticHotWaterTank is not possible because temperatureControl isn't settable`, temperatureControl);
+                return;
             }
 
-            await this.accessory.context.device.setData(this.managementPointId, 'temperatureControl', '/operationModes/heating/setpoints/domesticHotWaterTemperature', temperature);
+            await writeDatapoint(this.accessory.context.device, this.managementPointId, 'temperatureControl', '/operationModes/heating/setpoints/domesticHotWaterTemperature', temperature);
         } catch (e) {
             this.platform.log.error('Failed to set', e, JSON.stringify(DaikinCloudRepo.maskSensitiveCloudDeviceData(this.accessory.context.device.desc), null, 4));
         }
@@ -148,10 +150,11 @@ export class HotWaterTankService {
 
         if (operationMode === this.platform.Characteristic.TargetHeatingCoolingState.OFF) {
             try {
-                await this.accessory.context.device.setData(this.managementPointId, 'onOffMode', DaikinOnOffModes.OFF, undefined);
+                await writeDatapoint(this.accessory.context.device, this.managementPointId, 'onOffMode', undefined, DaikinOnOffModes.OFF);
             } catch (e) {
                 this.platform.log.error('Failed to set', e, JSON.stringify(DaikinCloudRepo.maskSensitiveCloudDeviceData(this.accessory.context.device.desc), null, 4));
             }
+            this.platform.forceUpdateDevices();
             return;
         }
 
@@ -171,15 +174,14 @@ export class HotWaterTankService {
 
         try {
             // turn on the device as well because there is no specific on/off characteristic in Homebridge, while targetState/operationMode and onOffMode are separate with the Daikin API
-            await this.accessory.context.device.setData(this.managementPointId, 'onOffMode', DaikinOnOffModes.ON, undefined);
+            await writeDatapoint(this.accessory.context.device, this.managementPointId, 'onOffMode', undefined, DaikinOnOffModes.ON);
 
             const operationMode = this.accessory.context.device.getData(this.managementPointId, 'operationMode', undefined);
             if (operationMode.settable === false) {
                 this.platform.log.warn(`[${this.name}] SET TargetHeatingCoolingState is not possible because operationMode isn't settable`, operationMode);
-                return;
+            } else {
+                await writeDatapoint(this.accessory.context.device, this.managementPointId, 'operationMode', undefined, daikinOperationMode);
             }
-
-            await this.accessory.context.device.setData(this.managementPointId, 'operationMode', daikinOperationMode, undefined);
         } catch (e) {
             this.platform.log.error('Failed to set', e, JSON.stringify(DaikinCloudRepo.maskSensitiveCloudDeviceData(this.accessory.context.device.desc), null, 4));
         }
@@ -197,7 +199,7 @@ export class HotWaterTankService {
         try {
             this.platform.log.debug(`[${this.name}] SET PowerfulMode to: ${value}`);
             const daikinPowerfulMode = value as boolean ? DaikinPowerfulModes.ON : DaikinPowerfulModes.OFF;
-            await this.accessory.context.device.setData(this.managementPointId, 'powerfulMode', daikinPowerfulMode, undefined);
+            await writeDatapoint(this.accessory.context.device, this.managementPointId, 'powerfulMode', undefined, daikinPowerfulMode);
             this.platform.forceUpdateDevices();
         } catch (e) {
             this.platform.log.error('Failed to set', e, JSON.stringify(DaikinCloudRepo.maskSensitiveCloudDeviceData(this.accessory.context.device.desc), null, 4));

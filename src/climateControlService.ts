@@ -1,6 +1,7 @@
 import {CharacteristicValue, PlatformAccessory, Service} from 'homebridge';
 import {DaikinCloudAccessoryContext, DaikinCloudPlatform} from './platform';
 import {DaikinCloudRepo} from './repository/daikinCloudRepo';
+import {writeDatapoint} from './deviceWrites';
 
 export class ClimateControlService {
     readonly platform: DaikinCloudPlatform;
@@ -283,7 +284,7 @@ export class ClimateControlService {
         this.platform.log.debug(`[${this.name}] SET ActiveState, state: ${value}`);
         const state = value as boolean;
         try {
-            await this.accessory.context.device.setData(this.managementPointId, 'onOffMode', state ? DaikinOnOffModes.ON : DaikinOnOffModes.OFF, undefined);
+            await writeDatapoint(this.accessory.context.device, this.managementPointId, 'onOffMode', undefined, state ? DaikinOnOffModes.ON : DaikinOnOffModes.OFF);
         } catch (e) {
             this.platform.log.error('Failed to set', e, JSON.stringify(DaikinCloudRepo.maskSensitiveCloudDeviceData(this.accessory.context.device.desc), null, 4));
         }
@@ -307,7 +308,7 @@ export class ClimateControlService {
         // const temperature = value as number;
         this.platform.log.debug(`[${this.name}] SET CoolingThresholdTemperature, temperature to: ${temperature}`);
         try {
-            await this.accessory.context.device.setData(this.managementPointId, 'temperatureControl', `/operationModes/${DaikinOperationModes.COOLING}/setpoints/${this.getSetpoint(DaikinOperationModes.COOLING)}`, temperature);
+            await writeDatapoint(this.accessory.context.device, this.managementPointId, 'temperatureControl', `/operationModes/${DaikinOperationModes.COOLING}/setpoints/${this.getSetpoint(DaikinOperationModes.COOLING)}`, temperature);
         } catch (e) {
             this.platform.log.error('Failed to set', e, JSON.stringify(DaikinCloudRepo.maskSensitiveCloudDeviceData(this.accessory.context.device.desc), null, 4));
         }
@@ -325,8 +326,8 @@ export class ClimateControlService {
         const speed = value as number;
         this.platform.log.debug(`[${this.name}] SET RotationSpeed, speed to: ${speed}`);
         try {
-            await this.accessory.context.device.setData(this.managementPointId, 'fanControl', `/operationModes/${this.getCurrentOperationMode()}/fanSpeed/currentMode`, 'fixed');
-            await this.accessory.context.device.setData(this.managementPointId, 'fanControl', `/operationModes/${this.getCurrentOperationMode()}/fanSpeed/modes/fixed`, speed);
+            await writeDatapoint(this.accessory.context.device, this.managementPointId, 'fanControl', `/operationModes/${this.getCurrentOperationMode()}/fanSpeed/currentMode`, 'fixed');
+            await writeDatapoint(this.accessory.context.device, this.managementPointId, 'fanControl', `/operationModes/${this.getCurrentOperationMode()}/fanSpeed/modes/fixed`, speed);
         } catch (e) {
             this.platform.log.error('Failed to set', e, JSON.stringify(DaikinCloudRepo.maskSensitiveCloudDeviceData(this.accessory.context.device.desc), null, 4));
         }
@@ -345,7 +346,7 @@ export class ClimateControlService {
             const temperature = Math.round(value as number * 2) / 2;
             // const temperature = value as number;
             this.platform.log.debug(`[${this.name}] SET HeatingThresholdTemperature, temperature to: ${temperature}`);
-            await this.accessory.context.device.setData(this.managementPointId, 'temperatureControl', `/operationModes/${DaikinOperationModes.HEATING}/setpoints/${this.getSetpoint(DaikinOperationModes.HEATING)}`, temperature);
+            await writeDatapoint(this.accessory.context.device, this.managementPointId, 'temperatureControl', `/operationModes/${DaikinOperationModes.HEATING}/setpoints/${this.getSetpoint(DaikinOperationModes.HEATING)}`, temperature);
             this.platform.forceUpdateDevices();
         } catch (e) {
             this.platform.log.error('Failed to set', e, JSON.stringify(DaikinCloudRepo.maskSensitiveCloudDeviceData(this.accessory.context.device.desc), null, 4));
@@ -388,8 +389,8 @@ export class ClimateControlService {
 
         try {
             this.platform.log.debug(`[${this.name}] SET TargetHeaterCoolerState, daikinOperationMode to: ${daikinOperationMode}`);
-            await this.accessory.context.device.setData(this.managementPointId, 'operationMode', daikinOperationMode, undefined);
-            await this.accessory.context.device.setData(this.managementPointId, 'onOffMode', DaikinOnOffModes.ON, undefined);
+            await writeDatapoint(this.accessory.context.device, this.managementPointId, 'operationMode', undefined, daikinOperationMode);
+            await writeDatapoint(this.accessory.context.device, this.managementPointId, 'onOffMode', undefined, DaikinOnOffModes.ON);
             this.platform.forceUpdateDevices();
         } catch (e) {
             this.platform.log.error('Failed to set', e, JSON.stringify(DaikinCloudRepo.maskSensitiveCloudDeviceData(this.accessory.context.device.desc), null, 4));
@@ -403,11 +404,11 @@ export class ClimateControlService {
             this.platform.log.debug(`[${this.name}] SET SwingMode, swingmode to: ${swingMode}/${daikinSwingMode}`);
 
             if (this.hasSwingModeHorizontalFeature()) {
-                await this.accessory.context.device.setData(this.managementPointId, 'fanControl', `/operationModes/${this.getCurrentOperationMode()}/fanDirection/horizontal/currentMode`, daikinSwingMode);
+                await writeDatapoint(this.accessory.context.device, this.managementPointId, 'fanControl', `/operationModes/${this.getCurrentOperationMode()}/fanDirection/horizontal/currentMode`, daikinSwingMode);
             }
 
             if (this.hasSwingModeVerticalFeature()) {
-                await this.accessory.context.device.setData(this.managementPointId, 'fanControl', `/operationModes/${this.getCurrentOperationMode()}/fanDirection/vertical/currentMode`, daikinSwingMode);
+                await writeDatapoint(this.accessory.context.device, this.managementPointId, 'fanControl', `/operationModes/${this.getCurrentOperationMode()}/fanDirection/vertical/currentMode`, daikinSwingMode);
             }
 
             this.platform.forceUpdateDevices();
@@ -439,7 +440,7 @@ export class ClimateControlService {
         try {
             this.platform.log.debug(`[${this.name}] SET PowerfulMode to: ${value}`);
             const daikinPowerfulMode = value as boolean ? DaikinPowerfulModes.ON : DaikinPowerfulModes.OFF;
-            await this.accessory.context.device.setData(this.managementPointId, 'powerfulMode', daikinPowerfulMode, undefined);
+            await writeDatapoint(this.accessory.context.device, this.managementPointId, 'powerfulMode', undefined, daikinPowerfulMode);
             this.platform.forceUpdateDevices();
         } catch (e) {
             this.platform.log.error('Failed to set', e, JSON.stringify(DaikinCloudRepo.maskSensitiveCloudDeviceData(this.accessory.context.device.desc), null, 4));
@@ -456,7 +457,7 @@ export class ClimateControlService {
         try {
             this.platform.log.debug(`[${this.name}] SET EconoMode to: ${value}`);
             const daikinEconoMode = value as boolean ? DaikinEconoModes.ON : DaikinEconoModes.OFF;
-            await this.accessory.context.device.setData(this.managementPointId, 'econoMode', daikinEconoMode, undefined);
+            await writeDatapoint(this.accessory.context.device, this.managementPointId, 'econoMode', undefined, daikinEconoMode);
             this.platform.forceUpdateDevices();
         } catch (e) {
             this.platform.log.error('Failed to set', e, JSON.stringify(DaikinCloudRepo.maskSensitiveCloudDeviceData(this.accessory.context.device.desc), null, 4));
@@ -473,7 +474,7 @@ export class ClimateControlService {
         try {
             this.platform.log.debug(`[${this.name}] SET streamerMode to: ${value}`);
             const daikinStreamerMode = value as boolean ? DaikinStreamerModes.ON : DaikinStreamerModes.OFF;
-            await this.accessory.context.device.setData(this.managementPointId, 'streamerMode', daikinStreamerMode, undefined);
+            await writeDatapoint(this.accessory.context.device, this.managementPointId, 'streamerMode', undefined, daikinStreamerMode);
             this.platform.forceUpdateDevices();
         } catch (e) {
             this.platform.log.error('Failed to set', e, JSON.stringify(DaikinCloudRepo.maskSensitiveCloudDeviceData(this.accessory.context.device.desc), null, 4));
@@ -490,7 +491,7 @@ export class ClimateControlService {
         try {
             this.platform.log.debug(`[${this.name}] SET outdoorSilentMode to: ${value}`);
             const daikinOutdoorSilentMode = value as boolean ? DaikinOutdoorSilentModes.ON : DaikinOutdoorSilentModes.OFF;
-            await this.accessory.context.device.setData(this.managementPointId, 'outdoorSilentMode', daikinOutdoorSilentMode, undefined);
+            await writeDatapoint(this.accessory.context.device, this.managementPointId, 'outdoorSilentMode', undefined, daikinOutdoorSilentMode);
             this.platform.forceUpdateDevices();
         } catch (e) {
             this.platform.log.error('Failed to set', e, JSON.stringify(DaikinCloudRepo.maskSensitiveCloudDeviceData(this.accessory.context.device.desc), null, 4));
@@ -507,7 +508,7 @@ export class ClimateControlService {
         try {
             this.platform.log.debug(`[${this.name}] SET indoorSilentMode to: ${value}`);
             const daikinFanSpeedMode = value as boolean ? DaikinFanSpeedModes.QUIET : DaikinFanSpeedModes.FIXED;
-            await this.accessory.context.device.setData(this.managementPointId, 'fanControl', `/operationModes/${this.getCurrentOperationMode()}/fanSpeed/currentMode`, daikinFanSpeedMode);
+            await writeDatapoint(this.accessory.context.device, this.managementPointId, 'fanControl', `/operationModes/${this.getCurrentOperationMode()}/fanSpeed/currentMode`, daikinFanSpeedMode);
             this.platform.forceUpdateDevices();
         } catch (e) {
             this.platform.log.error('Failed to set', e, JSON.stringify(DaikinCloudRepo.maskSensitiveCloudDeviceData(this.accessory.context.device.desc), null, 4));
@@ -525,7 +526,7 @@ export class ClimateControlService {
         try {
             this.platform.log.debug(`[${this.name}] SET DryOperationMode to: ${value}`);
             const daikinOperationMode = value as boolean ? DaikinOperationModes.DRY : DaikinOperationModes.AUTO;
-            await this.accessory.context.device.setData(this.managementPointId, 'operationMode', daikinOperationMode, undefined);
+            await writeDatapoint(this.accessory.context.device, this.managementPointId, 'operationMode', undefined, daikinOperationMode);
             this.platform.forceUpdateDevices();
         } catch (e) {
             this.platform.log.error('Failed to set', e, JSON.stringify(DaikinCloudRepo.maskSensitiveCloudDeviceData(this.accessory.context.device.desc), null, 4));
@@ -542,7 +543,7 @@ export class ClimateControlService {
         try {
             this.platform.log.debug(`[${this.name}] SET FanOnlyOperationMode to: ${value}`);
             const daikinOperationMode = value as boolean ? DaikinOperationModes.FAN_ONLY : DaikinOperationModes.AUTO;
-            await this.accessory.context.device.setData(this.managementPointId, 'operationMode', daikinOperationMode, undefined);
+            await writeDatapoint(this.accessory.context.device, this.managementPointId, 'operationMode', undefined, daikinOperationMode);
             this.platform.forceUpdateDevices();
         } catch (e) {
             this.platform.log.error('Failed to set', e, JSON.stringify(DaikinCloudRepo.maskSensitiveCloudDeviceData(this.accessory.context.device.desc), null, 4));
